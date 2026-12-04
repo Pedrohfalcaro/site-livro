@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 800" width="600" height="800">
+  <title>Temporada Final</title>
+  <defs>
+    <radialGradient id="brilho" cx="50%" cy="44%" r="62%">
+      <stop offset="0" stop-color="#7f1d1d"/>
+      <stop offset="0.45" stop-color="#2a0709"/>
+      <stop offset="1" stop-color="#080203"/>
+    </radialGradient>
+    <filter id="halo" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="16"/>
+    </filter>
+  </defs>
+  <rect width="600" height="800" fill="url(#brilho)"/>
+  <g fill="none" stroke="#ef4444" stroke-opacity="0.16" stroke-width="1.5">
+    <circle cx="300" cy="355" r="170"/>
+    <circle cx="300" cy="355" r="235"/>
+    <circle cx="300" cy="355" r="305"/>
+  </g>
+  <g fill="#ffffff" fill-opacity="0.5">
+    <circle cx="82" cy="96" r="2"/><circle cx="511" cy="70" r="1.6"/><circle cx="455" cy="170" r="1.2"/>
+    <circle cx="130" cy="560" r="1.4"/><circle cx="520" cy="520" r="2"/><circle cx="70" cy="330" r="1.2"/>
+    <circle cx="380" cy="640" r="1.4"/><circle cx="240" cy="130" r="1"/>
+  </g>
+  <g fill="none" stroke="#ef4444" stroke-width="54" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M208 278 C208 218 248 184 303 184 C362 184 398 220 398 270 C398 312 375 336 342 360 C312 382 300 400 300 436 L300 452" filter="url(#halo)" opacity="0.75"/>
+    <path d="M208 278 C208 218 248 184 303 184 C362 184 398 220 398 270 C398 312 375 336 342 360 C312 382 300 400 300 436 L300 452"/>
+  </g>
+  <circle cx="300" cy="540" r="34" fill="#ef4444" filter="url(#halo)" opacity="0.75"/>
+  <circle cx="300" cy="540" r="34" fill="#ef4444"/>
+</svg>

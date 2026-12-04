@@ -21,6 +21,7 @@
   var arquivosEscolhidos = {};
   var vendo = null; // criador: id da voz que está sendo vista
   var contas = []; // criador: quem já entrou
+  var tempAtual = 'adc-t1'; // temporada em exibição
 
   /* ---------------- utilidades ---------------- */
   function esc(s) {
@@ -32,13 +33,26 @@
     return CFG.temporadas.filter(function (t) { return t.id === id; })[0] || null;
   }
   function ehAdmin() { return !!sessao && sessao.ator === 'criador'; }
+  /** Vozes de uma temporada (cada obra pode ter o seu elenco). */
+  function elencoDe(tempId) {
+    var t = temporada(tempId);
+    if (!t || !t.elenco) return CFG.atores;
+    return CFG.atores.map(function (a) {
+      var e = t.elenco.filter(function (x) { return x.ator === a.id; })[0];
+      return { id: a.id, nome: a.nome, eps: e ? e.eps : [], personagens: e ? e.personagens : [] };
+    });
+  }
+  function somenteLeitura() {
+    var t = temporada(tempAtual);
+    return !!(t && t.somenteLeitura);
+  }
   function atorAtual() {
     if (!sessao) return null;
     var id = ehAdmin() ? vendo : sessao.ator;
-    return CFG.atores.filter(function (a) { return a.id === id; })[0] || null;
+    return elencoDe(tempAtual).filter(function (a) { return a.id === id; })[0] || null;
   }
   function atorDoPersonagem(persId) {
-    return CFG.atores.filter(function (a) {
+    return elencoDe(tempAtual).filter(function (a) {
       return a.personagens.some(function (p) { return p.id === persId; });
     })[0] || null;
   }
@@ -72,7 +86,12 @@
     }
     return '#' + c.map(function (v) { return ('0' + v.toString(16)).slice(-2); }).join('');
   }
-  function corP(p) { return '--p:' + p.cor + ';--pt:' + corLegivel(p.cor) + ';'; }
+  /** `ep` opcional: alguns personagens mudam de cor num episódio. "inverso" = preto sobre branco (O Pintor). */
+  function corP(p, ep) {
+    if (p.inverso) return '--p:#ffffff;--pt:#ffffff;';
+    var cor = (ep && p.coresPorEp && p.coresPorEp[ep]) || p.cor;
+    return '--p:' + cor + ';--pt:' + corLegivel(cor) + ';';
+  }
   function inicial(nome) { return String(nome).trim().charAt(0).toUpperCase(); }
 
   function salvarSessao() { try { localStorage.setItem(LS, JSON.stringify(sessao)); } catch (e) {} }
@@ -124,6 +143,7 @@
     }).filter(Boolean);
   }
   function gravado(persId, ep, bloco) {
+    if (somenteLeitura()) return { fixo: true };
     return estado.takes.filter(function (t) { return t.personagem === persId && t.ep === ep && t.bloco === bloco; })[0] || null;
   }
   function reprov(persId, ep, bloco) {
@@ -313,15 +333,18 @@
       '<header class="grav-cab"><p class="grav-oi">Olá, ' + esc(a ? a.nome : '') + '</p><h1 class="grav-h1">Além dos Céus</h1></header>' +
       '<div class="grav-posters">';
     CFG.temporadas.forEach(function (t) {
+      var meu = elencoDe(t.id).filter(function (x) { return x.id === sessao.ator; })[0];
+      var temPapel = !!(meu && meu.personagens.length);
+      var abre = t.aberta && temPapel;
       var fundo = t.capa
         ? '<img class="grav-poster__img" src="' + esc(t.capa) + '" alt="" loading="lazy" />'
         : '<div class="grav-poster__vazio"><img src="' + esc(t.simbolo) + '" alt="" /></div>';
       var inner = fundo +
         '<div class="grav-poster__veu"></div>' +
-        (t.aberta ? '' : '<span class="grav-poster__tag">Em breve</span>') +
+        (!t.aberta ? '<span class="grav-poster__tag">Em breve</span>' : (!temPapel ? '<span class="grav-poster__tag">Sem personagens seus</span>' : (t.somenteLeitura ? '<span class="grav-poster__tag">Concluído ✓</span>' : ''))) +
         '<div class="grav-poster__rodape"><span class="grav-poster__nome">' + esc(t.subtitulo) + '</span>' +
-        (t.aberta ? '<span class="grav-poster__ir">Abrir <i>→</i></span>' : '') + '</div>';
-      html += t.aberta
+        (abre ? '<span class="grav-poster__ir">Abrir <i>→</i></span>' : '') + '</div>';
+      html += abre
         ? '<a class="grav-poster" style="' + cores(t) + '" href="#/' + t.id + '">' + inner + '</a>'
         : '<div class="grav-poster grav-poster--off" style="' + cores(t) + '" aria-disabled="true">' + inner + '</div>';
     });
@@ -330,8 +353,14 @@
 
   function carregarEstado(temp) {
     if (estadoDe === temp) return Promise.resolve();
+    if (temporada(temp).somenteLeitura && !ehAdmin()) {
+      estado = { takes: [], enviados: [], reprovados: [] };
+      estadoDe = temp;
+      return Promise.resolve();
+    }
     var rota = ehAdmin() ? '/gravacoes/criador/resumo' : '/gravacoes/estado';
-    return post(rota, { temporada: temp }).then(function (r) {
+    // o servidor só guarda gravações da T1; nas obras prontas o painel usa só a lista de contas
+    return post(rota, { temporada: temporada(temp).somenteLeitura ? 'adc-t1' : temp }).then(function (r) {
       estado = { takes: r.takes || [], enviados: r.enviados || [], reprovados: r.reprovados || [] };
       contas = r.contas || [];
       estadoDe = temp;
@@ -341,18 +370,19 @@
   /* ---------------- painel do criador ---------------- */
   function telaPainel(temp) {
     cabecalhoConta();
-    var t = temporada(temp), tot = { falas: 0, feitas: 0, dialogos: 0, feitos: 0 }, cards = '';
-    CFG.atores.forEach(function (a) {
+    var t = temporada(temp), tot = { dialogos: 0, feitos: 0 }, cards = '';
+    var vozes = elencoDe(temp).filter(function (a) { return a.personagens.length; });
+    vozes.forEach(function (a) {
       vendo = a.id;
-      var falas = 0, feitas = 0, dial = 0, dialF = 0, nomes = [];
+      var dial = 0, dialF = 0, nomes = [];
       a.personagens.forEach(function (p) {
         var r = resumoPersonagem(temp, p);
-        falas += r.falas; feitas += r.feitas; dial += r.dialogos; dialF += r.dialogosFeitos;
+        dial += r.dialogos; dialF += r.dialogosFeitos;
         nomes.push(p.nome);
       });
-      tot.falas += falas; tot.feitas += feitas; tot.dialogos += dial; tot.feitos += dialF;
+      tot.dialogos += dial; tot.feitos += dialF;
       var conta = contas.filter(function (c) { return c.ator === a.id; })[0];
-      var v = pct(feitas, falas);
+      var v = pct(dialF, dial);
       var cor = a.personagens[0] ? a.personagens[0].cor : t.cor;
       cards +=
         '<a class="grav-pers" style="' + corP({ cor: cor }) + '" href="#/' + temp + '/voz/' + a.id + '">' +
@@ -360,23 +390,27 @@
           '<span class="grav-pers__txt">' +
             '<span class="grav-pers__nome">' + esc(a.nome) + '</span>' +
             '<span class="grav-pers__linha">' + esc(nomes.join(', ')) + '</span>' +
-            '<span class="grav-pers__linha">' + (falas ? dialF + ' de ' + dial + ' diálogos • ' + v + '%' : 'sem falas liberadas ainda') + '</span>' +
+            '<span class="grav-pers__linha">' + (dial ? dialF + ' de ' + dial + ' diálogos • ' + v + '%' : 'sem falas liberadas ainda') + '</span>' +
             '<span class="grav-pers__linha grav-pers__quem">' + (conta ? esc(conta.email) + ' • acesso ' + quando(conta.lastAt) : 'ainda não entrou') + '</span>' +
           '</span>' +
           '<span class="grav-pers__seta" aria-hidden="true">→</span>' +
         '</a>';
     });
     vendo = null;
-    var geral = pct(tot.feitas, tot.falas);
+    var geral = pct(tot.feitos, tot.dialogos);
+    var abas = CFG.temporadas.filter(function (x) { return x.aberta; }).map(function (x) {
+      return '<a class="grav-chip" href="#/' + x.id + '" aria-pressed="' + (x.id === temp) + '">' + esc(x.curto) + '</a>';
+    }).join('');
     app.innerHTML =
       '<header class="grav-cab"><p class="grav-oi">Painel do criador</p><h1 class="grav-h1">Todas as vozes</h1>' +
         '<p class="grav-sub">' + esc(t.nome + ' — ' + t.subtitulo) + '</p></header>' +
+      '<div class="grav-chips">' + abas + '</div>' +
       '<section class="grav-hero grav-hero--solo" style="' + cores(t) + '"><div class="grav-hero__txt">' +
         '<div class="grav-numeros">' +
           '<div><b>' + geral + '%</b><span>concluído</span></div>' +
           '<div><b>' + tot.feitos + '/' + tot.dialogos + '</b><span>diálogos</span></div>' +
-          '<div><b>' + (tot.falas - tot.feitas) + '</b><span>falas faltam</span></div>' +
-          '<div><b>' + contas.length + '/' + CFG.atores.length + '</b><span>já entraram</span></div>' +
+          '<div><b>' + (tot.dialogos - tot.feitos) + '</b><span>diálogos faltam</span></div>' +
+          '<div><b>' + contas.filter(function (c) { return vozes.some(function (v) { return v.id === c.ator; }); }).length + '/' + vozes.length + '</b><span>já entraram</span></div>' +
         '</div>' + barra(geral) +
       '</div></section>' +
       '<h2 class="grav-h2">Vozes</h2>' +
@@ -387,17 +421,18 @@
   function telaTemporada(temp) {
     var t = temporada(temp), a = atorAtual();
     cabecalhoConta();
-    var totais = { falas: 0, feitas: 0 }, cards = '', admin = ehAdmin();
+    var totais = { dialogos: 0, feitos: 0 }, cards = '', admin = ehAdmin(), leitura = somenteLeitura();
 
     a.personagens.forEach(function (p) {
       var r = resumoPersonagem(temp, p);
-      totais.falas += r.falas; totais.feitas += r.feitas;
-      var v = pct(r.feitas, r.falas);
+      totais.dialogos += r.dialogos; totais.feitos += r.dialogosFeitos;
+      var v = pct(r.dialogosFeitos, r.dialogos);
       var linha;
       if (!r.eps.length) linha = 'Episódios a definir';
-      else if (!r.falas) linha = 'Roteiro em preparação';
+      else if (!r.dialogos) linha = 'Roteiro em preparação';
+      else if (leitura) linha = 'Concluído ✓';
       else if (v === 100) linha = 'Tudo gravado ✓';
-      else linha = plural(r.falas - r.feitas, 'fala para gravar', 'falas para gravar');
+      else linha = plural(r.dialogos - r.dialogosFeitos, 'diálogo para gravar', 'diálogos para gravar');
       cards +=
         '<a class="grav-pers" style="' + corP(p) + '" href="#/' + temp + '/' + p.id + '">' +
           anel(v, 64, '<b>' + esc(inicial(p.nome)) + '</b>') +
@@ -409,23 +444,23 @@
         '</a>';
     });
 
-    var geral = pct(totais.feitas, totais.falas);
+    var geral = pct(totais.feitos, totais.dialogos);
     app.innerHTML =
-      '<a class="grav-voltar" href="#/">' + (admin ? '← Todas as vozes' : '← Obras') + '</a>' +
-      '<section class="grav-hero" style="' + cores(t) + '">' +
+      '<a class="grav-voltar" href="#/' + (admin ? temp : '') + '">' + (admin ? '← Todas as vozes' : '← Obras') + '</a>' +
+      '<section class="grav-hero' + (t.capa ? '' : ' grav-hero--solo') + '" style="' + cores(t) + '">' +
         (t.capa ? '<img class="grav-hero__capa" src="' + esc(t.capa) + '" alt="" />' : '') +
         '<div class="grav-hero__txt">' +
           '<img class="grav-hero__logo" src="' + esc(t.logo) + '" alt="' + esc(t.nome) + '" />' +
           '<p class="grav-hero__sub">' + esc(t.subtitulo) + '</p>' +
           '<div class="grav-numeros">' +
             '<div><b>' + geral + '%</b><span>concluído</span></div>' +
-            '<div><b>' + totais.feitas + '</b><span>gravadas</span></div>' +
-            '<div><b>' + (totais.falas - totais.feitas) + '</b><span>faltam</span></div>' +
+            '<div><b>' + totais.feitos + '</b><span>diálogos gravados</span></div>' +
+            '<div><b>' + (totais.dialogos - totais.feitos) + '</b><span>diálogos faltam</span></div>' +
           '</div>' +
           barra(geral) +
         '</div>' +
       '</section>' +
-      (admin ? '' : '<p class="grav-meta"><span aria-hidden="true">📅</span> Meta: tudo gravado até o fim de julho de 2027. Quanto antes, melhor para a edição, e a gente vai te lembrar por e-mail, com carinho.</p>') +
+      (admin || leitura ? '' : '<p class="grav-meta"><span aria-hidden="true">📅</span> Meta: tudo gravado até o fim de julho de 2027. Quanto antes, melhor para a edição, e a gente vai te lembrar por e-mail, com carinho.</p>') +
       '<h2 class="grav-h2">' + (admin ? 'Personagens de ' + esc(a.nome) : 'Seus personagens') + '</h2>' +
       '<div class="grav-lista-pers" style="' + cores(t) + '">' + cards + '</div>';
   }
@@ -434,14 +469,14 @@
     var t = temporada(temp), p = personagem(persId);
     if (!p) return irPara(ehAdmin() ? '#/' : '#/' + temp);
     cabecalhoConta();
-    var r = resumoPersonagem(temp, p), v = pct(r.feitas, r.falas), grade = '';
+    var r = resumoPersonagem(temp, p), v = pct(r.dialogosFeitos, r.dialogos), grade = '';
 
     r.eps.forEach(function (e) {
       if (e.pendente) {
         grade += '<div class="grav-ep grav-ep--off"><span class="grav-ep__n">' + e.ep + '</span><span class="grav-ep__t">Roteiro em breve</span></div>';
         return;
       }
-      var ev = pct(e.feitasFalas, e.falas), enviado = foiEnviado(persId, e.ep);
+      var ev = pct(e.feitos, e.blocos.length), enviado = foiEnviado(persId, e.ep);
       grade +=
         '<a class="grav-ep' + (ev === 100 ? ' grav-ep--ok' : '') + '" href="#/' + temp + '/' + persId + '/' + e.ep + '">' +
           '<span class="grav-ep__n">' + e.ep + '</span>' +
@@ -459,7 +494,7 @@
       '<header class="grav-pers-cab" style="' + cores(t) + ';' + corP(p) + '">' +
         anel(v, 84, '<b>' + esc(inicial(p.nome)) + '</b>') +
         '<div><h1 class="grav-h1 grav-nomecor">' + esc(p.nome) + '</h1>' +
-        '<p class="grav-sub">' + esc(p.detalhe ? p.detalhe + ' • ' : '') + (r.falas ? v + '% gravado • faltam ' + (r.falas - r.feitas) + ' falas' : 'sem roteiro liberado') + '</p></div>' +
+        '<p class="grav-sub">' + esc(p.detalhe ? p.detalhe + ' • ' : '') + (somenteLeitura() ? 'Tudo concluído ✓' : (r.dialogos ? v + '% gravado • faltam ' + plural(r.dialogos - r.dialogosFeitos, 'diálogo', 'diálogos') : 'sem roteiro liberado')) + '</p></div>' +
       '</header>' +
       '<h2 class="grav-h2">Episódios</h2>' +
       '<div class="grav-eps" style="' + cores(t) + '">' + grade + '</div>';
@@ -489,23 +524,53 @@
         '</div></div>';
   }
 
+  /* Só o trecho que interessa: algumas falas antes e depois das do personagem.
+     O resto fica recolhido (dá para abrir). A numeração dos diálogos não muda. */
+  var FALAS_ANTES = 2, FALAS_DEPOIS = 2;
+  function recortar(falas, persId) {
+    var visivel = falas.map(function () { return false; });
+    falas.forEach(function (f, i) {
+      if (f.p !== persId) return;
+      for (var k = Math.max(0, i - FALAS_ANTES); k <= Math.min(falas.length - 1, i + FALAS_DEPOIS); k++) visivel[k] = true;
+    });
+    var trechos = [];
+    falas.forEach(function (f, i) {
+      var ultimo = trechos[trechos.length - 1];
+      if (ultimo && ultimo.visivel === visivel[i]) ultimo.itens.push(f);
+      else trechos.push({ visivel: visivel[i], itens: [f] });
+    });
+    // não vale a pena esconder uma fala só
+    trechos.forEach(function (t) { if (!t.visivel && t.itens.length < 2) t.visivel = true; });
+    return trechos;
+  }
+  function montarFalas(falas, persId, desenhar) {
+    var trechos = recortar(falas, persId);
+    return trechos.map(function (t, i) {
+      var html = t.itens.map(desenhar).join('');
+      if (t.visivel) return html;
+      var onde = i === 0 ? 'antes' : (i === trechos.length - 1 ? 'depois' : 'no meio');
+      return '<button type="button" class="grav-corte" data-mostrar aria-expanded="false">⋯ ' + t.itens.length + ' falas ' + onde + ' <u>mostrar</u></button>' +
+        '<div class="grav-falas grav-falas--ocultas" hidden>' + html + '</div>';
+    }).join('');
+  }
+
   function cartaoDialogo(temp, p, ep, item) {
     var b = item.bloco, take = gravado(p.id, ep, b.id);
     var escolhido = arquivosEscolhidos[chaveArquivo(p.id, ep, b.id)];
 
-    var falas = b.falas.map(function (f) {
+    var falas = montarFalas(b.falas, p.id, function (f) {
       var minha = f.p === p.id;
       var dica = minha ? dicaDeTom(f) : '';
-      return '<div class="grav-fala' + (minha ? ' grav-fala--minha' : '') + '">' +
+      return '<div class="grav-fala' + (minha ? ' grav-fala--minha' + (p.inverso ? ' grav-fala--inverso' : '') : '') + '">' +
         '<span class="grav-fala__quem">' + esc(f.nome.toLowerCase()) + (f.v ? ' <i>' + esc(f.v.toLowerCase()) + '</i>' : '') + '</span>' +
         '<p class="grav-fala__texto">' + esc(f.t) + '</p>' +
         (dica ? '<span class="grav-fala__tom"><b>Tom</b> ' + esc(dica) + '</span>' : '') +
       '</div>';
-    }).join('');
+    });
 
     var cena = b.cena.replace(/^(INT\.\/EXT\.|EXT\.\/|INT\.|EXT\.)\s*/, '').replace(/\s+-\s+/g, ' · ').toLowerCase();
 
-    var acao = take
+    var acao = take && !take.fixo
       ? '<div class="grav-feito"><span class="grav-feito__marca">✓ Concluído</span>' +
         '<span class="grav-feito__arq">' + esc(take.filename) + ' · ' + tamanho(take.size) + '</span>' +
         '<button type="button" class="grav-link" data-refazer="' + b.id + '">Trocar</button></div>'
@@ -516,8 +581,9 @@
           '<button type="button" class="grav-btn grav-btn--mini" data-concluir="' + b.id + '"' + (escolhido ? '' : ' disabled') + '>Concluir</button>' +
         '</div>';
 
+    if (somenteLeitura()) acao = '<div class="grav-feito"><span class="grav-feito__marca">✓ Concluído</span></div>';
     var rep = take ? null : reprov(p.id, ep, b.id);
-    if (ehAdmin()) acao = acaoCriador(take, b.id, rep);
+    if (ehAdmin() && !somenteLeitura()) acao = acaoCriador(take, b.id, rep);
     var aviso = rep && !ehAdmin()
       ? '<div class="grav-reprovado"><b>Um pequeno ajuste foi pedido</b><p>' + esc(rep.motivo) + '</p></div>'
       : '';
@@ -537,7 +603,9 @@
     cabecalhoConta();
     var r = roteiro(temp, ep), admin = ehAdmin();
 
-    var intro = admin
+    var intro = somenteLeitura()
+      ? '<p class="grav-ajuda">Esta obra já está concluída. As falas de <b class="grav-nomecor">' + esc(p.nome) + '</b> estão em destaque, só para consulta.</p>'
+      : admin
       ? '<p class="grav-ajuda">Gravações de <b>' + esc(atorAtual().nome) + '</b> para <b class="grav-nomecor">' + esc(p.nome) + '</b>. Você pode ouvir cada diálogo e desconcluir se precisar.</p>' +
         '<div class="grav-chips" role="group" aria-label="Filtrar diálogos">' +
           '<button type="button" class="grav-chip" data-filtro="todos" aria-pressed="true">Todos</button>' +
@@ -550,20 +618,21 @@
 
     app.innerHTML =
       '<a class="grav-voltar" href="#/' + temp + '/' + persId + '">← ' + esc(p.nome) + '</a>' +
-      '<header class="grav-ep-cab" style="' + cores(t) + ';' + corP(p) + '">' +
+      '<header class="grav-ep-cab" style="' + cores(t) + ';' + corP(p, ep) + '">' +
         '<p class="grav-oi">' + esc(t.subtitulo) + '</p>' +
         '<h1 class="grav-h1">Episódio ' + ep + (r.titulo ? ' <span>' + esc(r.titulo.toLowerCase()) + '</span>' : '') + '</h1>' +
         intro +
+        (p.notas && p.notas[ep] ? '<div class="grav-reprovado grav-nota"><b>Nota do roteiro</b><p>' + esc(p.notas[ep]) + '</p></div>' : '') +
         '<div id="gravEpProg"></div>' +
       '</header>' +
-      '<div class="grav-dialogos" style="' + cores(t) + ';' + corP(p) + '">' +
+      '<div class="grav-dialogos" style="' + cores(t) + ';' + corP(p, ep) + '">' +
         blocos.map(function (item) { return cartaoDialogo(temp, p, ep, item); }).join('') +
       '</div>' +
       '<section class="grav-final" id="gravFinal" style="' + cores(t) + '"></section>';
 
     atualizarProgressoEp(temp, persId, ep, blocos);
     ligarDialogos(temp, p, ep, blocos);
-    ajudaVisivel(!admin);
+    ajudaVisivel(!admin && !somenteLeitura());
     if (admin) {
       var lista = document.querySelector('.grav-dialogos');
       Array.prototype.forEach.call(app.querySelectorAll('.grav-chip'), function (chip) {
@@ -588,6 +657,11 @@
 
     var completo = feitos === total, enviado = foiEnviado(persId, ep);
     var box = document.getElementById('gravFinal');
+    if (somenteLeitura()) {
+      document.getElementById('gravEpProg').innerHTML = barra(100) + '<p class="grav-sub">Episódio concluído ✓</p>';
+      box.hidden = true;
+      return;
+    }
     if (ehAdmin()) {
       box.innerHTML = '<h2 class="grav-h2">Envio do episódio</h2><p class="grav-sub">' +
         (enviado ? 'Enviado ao seu e-mail em ' + new Date(enviado.at).toLocaleString('pt-BR') + '.' : (completo ? 'Todos os diálogos concluídos, mas ainda não enviado.' : 'Ainda não enviado.')) + '</p>';
@@ -652,6 +726,14 @@
       var alvo = ev.target.closest && ev.target.closest('button');
       if (!alvo) return;
 
+      if (alvo.hasAttribute('data-mostrar')) {
+        var oculto = alvo.nextElementSibling, abrir = oculto.hidden;
+        oculto.hidden = !abrir;
+        alvo.setAttribute('aria-expanded', String(abrir));
+        alvo.querySelector('u').textContent = abrir ? 'recolher' : 'mostrar';
+        return;
+      }
+
       var idRp = alvo.getAttribute('data-reprovar');
       if (idRp) {
         var f1 = raiz.querySelector('[data-reprova-form="' + idRp + '"]');
@@ -671,7 +753,7 @@
         var atorR = atorAtual(), tR = temporada(temp);
         post('/gravacoes/criador/reprovar', {
           emailAlvo: takeR.email, temporada: temp, personagem: p.id, ep: ep, bloco: rid2, motivo: motivo,
-          nomes: { ator: atorR.nome, personagem: p.nome, temporada: tR.nome + ' — ' + tR.subtitulo, epTitulo: roteiro(temp, ep).titulo },
+          nomes: { ator: atorR.nome, personagem: p.nome, temporada: tR.nome + ' — ' + tR.subtitulo, epTitulo: temporada(temp).titulosSecretos ? '' : roteiro(temp, ep).titulo },
         }).then(function (r) {
           estado.takes = estado.takes.filter(function (t) { return !(t.personagem === p.id && t.ep === ep && t.bloco === rid2); });
           estado.enviados = estado.enviados.filter(function (e) { return !(e.personagem === p.id && e.ep === ep); });
@@ -771,6 +853,7 @@
   function roteiarCriador(partes) {
     var abertas = CFG.temporadas.filter(function (t) { return t.aberta; });
     var temp = partes[0] && temporada(partes[0]) && temporada(partes[0]).aberta ? partes[0] : abertas[0].id;
+    tempAtual = temp;
     vendo = null;
     if (partes[1] === 'voz') vendo = partes[2] || null;
     else if (partes[1]) { var dono = atorDoPersonagem(partes[1]); vendo = dono ? dono.id : null; }
@@ -794,8 +877,9 @@
     var partes = (location.hash || '#/').replace(/^#\/?/, '').split('/').filter(Boolean);
     if (ehAdmin()) return roteiarCriador(partes);
 
-    if (!atorAtual()) { limparSessao(); return telaLogin('Este acesso não está mais disponível.'); }
     var temp = partes[0];
+    tempAtual = temp && temporada(temp) ? temp : 'adc-t1';
+    if (!atorAtual()) { limparSessao(); return telaLogin('Este acesso não está mais disponível.'); }
     if (!temp) return telaTemporadas();
     var t = temporada(temp);
     if (!t || !t.aberta) return irPara('#/');
